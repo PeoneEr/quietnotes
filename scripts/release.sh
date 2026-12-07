@@ -42,12 +42,8 @@ DMG_PATH="${ROOT_DIR}/dist/${DMG_NAME}"
 SHA_PATH="${DMG_PATH}.sha256"
 
 STAGING_DIR="$(mktemp -d)"
-MOUNT_DIR=""
 cleanup() {
-  if [[ -n "${MOUNT_DIR}" ]] && mount | grep -Fq "on ${MOUNT_DIR} "; then
-    hdiutil detach "${MOUNT_DIR}" -quiet || hdiutil detach "${MOUNT_DIR}" -force -quiet || true
-  fi
-  rm -rf "${STAGING_DIR}" "${MOUNT_DIR}"
+  rm -rf "${STAGING_DIR}"
 }
 trap cleanup EXIT
 
@@ -74,16 +70,11 @@ echo "==> Stapling and validating notarization ticket"
 xcrun stapler staple "${DMG_PATH}"
 xcrun stapler validate "${DMG_PATH}"
 
-echo "==> Verifying Gatekeeper acceptance on mounted DMG"
-MOUNT_DIR="$(mktemp -d)"
-hdiutil attach "${DMG_PATH}" -nobrowse -readonly -mountpoint "${MOUNT_DIR}" -quiet
+echo "==> Verifying Gatekeeper acceptance on DMG"
 if command -v syspolicy_check >/dev/null 2>&1; then
-  syspolicy_check distribution "${MOUNT_DIR}/${APP_NAME}.app"
-else
-  spctl -a -vvv -t exec "${MOUNT_DIR}/${APP_NAME}.app"
+  syspolicy_check distribution "${DMG_PATH}"
 fi
-hdiutil detach "${MOUNT_DIR}" -quiet
-MOUNT_DIR=""
+spctl -a -vvv -t open --context context:primary-signature "${DMG_PATH}"
 
 echo "==> Writing SHA-256 checksum"
 (cd "${ROOT_DIR}/dist" && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256")
