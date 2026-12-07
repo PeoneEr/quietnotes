@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.0</string>
+	<string>0.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>4</string>
 	<key>SUFeedURL</key>
 	<string>https://quietnotes.vbritvich.ru/appcast.xml</string>
 	<key>SUPublicEDKey</key>
@@ -33,6 +33,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>QuietNotes records microphone audio during a meeting so it can transcribe and summarize it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>QuietNotes uses on-device Speech Recognition to transcribe recorded meetings locally when Apple Speech is selected.</string>
 	<key>NSScreenCaptureDescription</key>
 	<string>QuietNotes uses screen-recording permission only to capture system (call) audio — no video or screen content is recorded.</string>
 </dict>

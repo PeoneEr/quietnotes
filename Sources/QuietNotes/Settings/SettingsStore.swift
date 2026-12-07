@@ -58,6 +58,54 @@ enum NotesStoragePreset: String, CaseIterable, Equatable {
     }
 }
 
+enum TranscriptionProvider: String, CaseIterable, Codable, Equatable {
+    case groq = "groq"
+    case appleSpeech = "apple_speech"
+
+    var displayName: String {
+        switch self {
+        case .groq: return "Groq Whisper API"
+        case .appleSpeech: return "Apple Speech (On-Device, Free)"
+        }
+    }
+}
+
+enum AppleSpeechLocale: String, CaseIterable, Codable, Equatable {
+    case system = "system"
+    case russian = "ru-RU"
+    case englishUS = "en-US"
+
+    var displayName: String {
+        switch self {
+        case .system: return "System Language"
+        case .russian: return "Русский (ru-RU)"
+        case .englishUS: return "English (en-US)"
+        }
+    }
+
+    func resolvedLocale() -> Locale {
+        switch self {
+        case .system: return Locale.current
+        case .russian: return Locale(identifier: "ru-RU")
+        case .englishUS: return Locale(identifier: "en-US")
+        }
+    }
+}
+
+enum SummarizationProvider: String, CaseIterable, Codable, Equatable {
+    case openAI = "openai"
+    case localLLM = "local_llm"
+    case none = "none"
+
+    var displayName: String {
+        switch self {
+        case .openAI: return "OpenAI / Custom Gateway"
+        case .localLLM: return "Local LLM (Ollama / LM Studio)"
+        case .none: return "Transcript Only (No AI)"
+        }
+    }
+}
+
 extension Notification.Name {
     static let quietNotesSettingsChanged = Notification.Name("ru.vbritvich.quietnotes.settingsChanged")
     static let quietNotesOpenOnboarding = Notification.Name("ru.vbritvich.quietnotes.openOnboarding")
@@ -76,6 +124,11 @@ final class SettingsStore {
         static let notesFolderLayout = "notesFolderLayout"
         static let notesMarkdownStyle = "notesMarkdownStyle"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
+        static let transcriptionProvider = "transcriptionProvider"
+        static let appleSpeechLocale = "appleSpeechLocale"
+        static let summarizationProvider = "summarizationProvider"
+        static let localLLMBaseURL = "localLLMBaseURLString"
+        static let localLLMModel = "localLLMModel"
         static let openAIModel = "openAIModel"
         static let openAIBaseURL = "openAIBaseURLString"
         static let hotKeyCombo = "globalHotKeyComboData"
@@ -98,6 +151,9 @@ final class SettingsStore {
     /// not a `URL`, so it can round-trip through `openAIBaseURLString`
     /// exactly the same way a user-typed override does.
     static let defaultOpenAIBaseURLString = "https://api.openai.com/v1"
+    static let defaultLocalLLMBaseURLString = "http://localhost:11434/v1"
+    static let lmStudioBaseURLString = "http://localhost:1234/v1"
+    static let defaultLocalLLMModel = "llama3.2"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -176,11 +232,84 @@ final class SettingsStore {
     /// and a garbled paste into the Settings field degrades to "use
     /// OpenAI" instead of crashing or silently making dead requests.
     var openAIBaseURL: URL {
-        let trimmed = openAIBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.resolveURL(openAIBaseURLString, fallback: Self.defaultOpenAIBaseURLString)
+    }
+
+    var transcriptionProvider: TranscriptionProvider {
+        get {
+            guard let raw = defaults.string(forKey: Keys.transcriptionProvider),
+                  let value = TranscriptionProvider(rawValue: raw) else {
+                return .groq
+            }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: Keys.transcriptionProvider) }
+    }
+
+    var appleSpeechLocale: AppleSpeechLocale {
+        get {
+            guard let raw = defaults.string(forKey: Keys.appleSpeechLocale),
+                  let value = AppleSpeechLocale(rawValue: raw) else {
+                return .system
+            }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: Keys.appleSpeechLocale) }
+    }
+
+    var summarizationProvider: SummarizationProvider {
+        get {
+            guard let raw = defaults.string(forKey: Keys.summarizationProvider),
+                  let value = SummarizationProvider(rawValue: raw) else {
+                return .openAI
+            }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: Keys.summarizationProvider) }
+    }
+
+    var localLLMBaseURLString: String {
+        get { defaults.string(forKey: Keys.localLLMBaseURL) ?? Self.defaultLocalLLMBaseURLString }
+        set { defaults.set(newValue, forKey: Keys.localLLMBaseURL) }
+    }
+
+    var localLLMBaseURL: URL {
+        Self.resolveURL(localLLMBaseURLString, fallback: Self.defaultLocalLLMBaseURLString)
+    }
+
+    var localLLMModel: String {
+        get { defaults.string(forKey: Keys.localLLMModel) ?? Self.defaultLocalLLMModel }
+        set { defaults.set(newValue, forKey: Keys.localLLMModel) }
+    }
+
+    var effectiveSummarizationBaseURL: URL {
+        switch summarizationProvider {
+        case .localLLM: return localLLMBaseURL
+        case .openAI, .none: return openAIBaseURL
+        }
+    }
+
+    var effectiveSummarizationModel: String {
+        switch summarizationProvider {
+        case .localLLM:
+            let trimmed = localLLMModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? Self.defaultLocalLLMModel : trimmed
+        case .openAI, .none:
+            return openAIModel
+        }
+    }
+
+    static func resolveURL(_ raw: String, fallback: String) -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty, let url = URL(string: trimmed), url.scheme != nil, url.host != nil {
             return url
         }
-        return URL(string: Self.defaultOpenAIBaseURLString)!
+        return URL(string: fallback)!
+    }
+
+    static func isLoopbackURL(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local")
     }
 
     /// Global start/stop-recording shortcut — spec: menu-bar-control

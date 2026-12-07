@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Speech
 import SwiftUI
 
 enum OnboardingStep: Int, CaseIterable {
@@ -11,7 +12,7 @@ enum OnboardingStep: Int, CaseIterable {
     var title: String {
         switch self {
         case .storage: return "Storage"
-        case .apiKeys: return "API Keys"
+        case .apiKeys: return "AI & Keys"
         case .permissions: return "Permissions"
         case .ready: return "Ready"
         }
@@ -253,14 +254,14 @@ struct OnboardingView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Step 2: API Keys
+    // MARK: - Step 2: Transcription & Summarization
 
     private var apiKeysStep: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Connect Your API Keys")
+                Text("Choose Transcription & AI")
                     .font(.title2.bold())
-                Text("QuietNotes has no backend or subscription. Keys are stored only in your macOS Keychain. You can also skip this and add them later in Settings.")
+                Text("Use cloud APIs with your own keys (stored only in macOS Keychain) or run completely locally with zero API keys.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -268,46 +269,99 @@ struct OnboardingView: View {
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Groq API Key (Transcription)")
-                            .font(.headline)
-                        Spacer()
-                        Link("Get key ↗", destination: URL(string: "https://console.groq.com/keys")!)
+                    Picker("Transcription", selection: $viewModel.transcriptionProvider) {
+                        ForEach(TranscriptionProvider.allCases, id: \.self) { provider in
+                            Text(provider.displayName).tag(provider)
+                        }
+                    }
+
+                    if viewModel.transcriptionProvider == .appleSpeech {
+                        Picker("Language", selection: $viewModel.appleSpeechLocale) {
+                            ForEach(AppleSpeechLocale.allCases, id: \.self) { locale in
+                                Text(locale.displayName).tag(locale)
+                            }
+                        }
+                        Text("Works completely offline on your Mac — no API key needed.")
                             .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        HStack {
+                            SecureField("Groq API key", text: $viewModel.groqKey)
+                            Button("Test") { viewModel.validate(.groq) }
+                            statusIcon(viewModel.groqStatus)
+                            Link("Get key ↗", destination: URL(string: "https://console.groq.com/keys")!)
+                                .font(.caption)
+                        }
+                        Text("Uses Whisper large-v3-turbo (~$0.04/hour of audio, billed to your Groq account).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    HStack {
-                        SecureField("Groq API key", text: $viewModel.groqKey)
-                        Button("Test") { viewModel.validate(.groq) }
-                        statusIcon(viewModel.groqStatus)
-                    }
-                    Text("Uses Whisper large-v3-turbo (~$0.04/hour of audio, billed to your Groq account).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
                 .padding(6)
             }
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("OpenAI API Key (Summarization)")
-                            .font(.headline)
-                        Spacer()
-                        Link("Get key ↗", destination: URL(string: "https://platform.openai.com/api-keys")!)
-                            .font(.caption)
-                    }
-                    HStack {
-                        SecureField("OpenAI API key", text: $viewModel.openAIKey)
-                        Button("Test") { viewModel.validate(.openAI) }
-                        statusIcon(viewModel.openAIStatus)
+                    Picker("Summarization", selection: $viewModel.summarizationProvider) {
+                        ForEach(SummarizationProvider.allCases, id: \.self) { provider in
+                            Text(provider.displayName).tag(provider)
+                        }
                     }
 
-                    DisclosureGroup("Using a custom OpenAI-compatible gateway?") {
-                        TextField("Base URL", text: $viewModel.openAIBaseURL, prompt: Text(SettingsStore.defaultOpenAIBaseURLString))
+                    switch viewModel.summarizationProvider {
+                    case .openAI:
+                        HStack {
+                            SecureField("OpenAI API key", text: $viewModel.openAIKey)
+                            Button("Test") { viewModel.validate(.openAI) }
+                            statusIcon(viewModel.openAIStatus)
+                            Link("Get key ↗", destination: URL(string: "https://platform.openai.com/api-keys")!)
+                                .font(.caption)
+                        }
+                        DisclosureGroup("Using a custom OpenAI-compatible gateway?") {
+                            TextField("Base URL", text: $viewModel.openAIBaseURL, prompt: Text(SettingsStore.defaultOpenAIBaseURLString))
+                                .textFieldStyle(.roundedBorder)
+                                .padding(.top, 6)
+                        }
+                        .font(.caption)
+
+                    case .localLLM:
+                        HStack(spacing: 8) {
+                            Text("Presets:")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Ollama (:11434)") {
+                                viewModel.localLLMBaseURL = SettingsStore.defaultLocalLLMBaseURLString
+                            }
+                            .controlSize(.small)
+                            Button("LM Studio (:1234)") {
+                                viewModel.localLLMBaseURL = SettingsStore.lmStudioBaseURLString
+                            }
+                            .controlSize(.small)
+                        }
+                        TextField("Base URL", text: $viewModel.localLLMBaseURL, prompt: Text(SettingsStore.defaultLocalLLMBaseURLString))
                             .textFieldStyle(.roundedBorder)
-                            .padding(.top, 6)
+                        HStack {
+                            TextField("Model", text: $viewModel.localLLMModel, prompt: Text(SettingsStore.defaultLocalLLMModel))
+                                .textFieldStyle(.roundedBorder)
+                            Button("Test & Load") { viewModel.validateLocalLLM() }
+                            statusIcon(viewModel.localLLMStatus)
+                        }
+                        if !viewModel.fetchedLocalModels.isEmpty {
+                            Picker("Detected", selection: $viewModel.localLLMModel) {
+                                ForEach(viewModel.fetchedLocalModels, id: \.self) { model in
+                                    Text(model).tag(model)
+                                }
+                            }
+                        }
+                        Text("Connects locally with no API key required.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                    case .none:
+                        Text("Saves the raw meeting transcript (and your live notes) directly as Markdown — no AI model or API key needed.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .font(.caption)
                 }
                 .padding(6)
             }
@@ -364,6 +418,17 @@ struct OnboardingView: View {
                 buttonTitle: viewModel.screenRecordingGranted ? "Granted" : "Grant / Open Settings",
                 action: { viewModel.requestScreenRecording() }
             )
+
+            if viewModel.transcriptionProvider == .appleSpeech {
+                permissionCard(
+                    icon: "waveform",
+                    title: "Speech Recognition (On-Device)",
+                    detail: "Required by Apple Speech to transcribe meetings locally on your Mac.",
+                    granted: viewModel.speechGranted,
+                    buttonTitle: viewModel.speechStatus == .notDetermined ? "Grant Access" : "Open System Settings",
+                    action: { viewModel.requestSpeechRecognition() }
+                )
+            }
 
             HStack {
                 Button("Refresh Status") { viewModel.refreshPermissions() }
@@ -440,11 +505,14 @@ struct OnboardingView: View {
                     summaryRow(label: "Organization", value: viewModel.folderLayout.displayName)
                     summaryRow(label: "Format", value: viewModel.markdownStyle.displayName)
                     Divider()
-                    summaryRow(label: "Groq Key", value: viewModel.groqKey.isEmpty ? "Not set (add in Settings)" : "Saved in Keychain")
-                    summaryRow(label: "OpenAI Key", value: viewModel.openAIKey.isEmpty ? "Not set (add in Settings)" : "Saved in Keychain")
+                    summaryRow(label: "Transcription", value: viewModel.transcriptionSummary)
+                    summaryRow(label: "Summarization", value: viewModel.summarizationSummary)
                     Divider()
                     summaryRow(label: "Microphone", value: viewModel.micGranted ? "Granted" : "Will prompt on first recording")
                     summaryRow(label: "System Audio", value: viewModel.screenRecordingGranted ? "Granted" : "Will prompt before first recording")
+                    if viewModel.transcriptionProvider == .appleSpeech {
+                        summaryRow(label: "Speech Recognition", value: viewModel.speechGranted ? "Granted" : "Will prompt on first recording")
+                    }
                 }
                 .padding(6)
             }
@@ -520,13 +588,52 @@ final class OnboardingViewModel: ObservableObject {
             settings.openAIBaseURLString = openAIBaseURL
         }
     }
+    @Published var transcriptionProvider: TranscriptionProvider = .groq {
+        didSet {
+            guard !isLoading else { return }
+            settings.transcriptionProvider = transcriptionProvider
+            NotificationCenter.default.post(name: .quietNotesSettingsChanged, object: nil)
+        }
+    }
+    @Published var appleSpeechLocale: AppleSpeechLocale = .system {
+        didSet {
+            guard !isLoading else { return }
+            settings.appleSpeechLocale = appleSpeechLocale
+            NotificationCenter.default.post(name: .quietNotesSettingsChanged, object: nil)
+        }
+    }
+    @Published var summarizationProvider: SummarizationProvider = .openAI {
+        didSet {
+            guard !isLoading else { return }
+            settings.summarizationProvider = summarizationProvider
+            NotificationCenter.default.post(name: .quietNotesSettingsChanged, object: nil)
+        }
+    }
+    @Published var localLLMBaseURL: String = SettingsStore.defaultLocalLLMBaseURLString {
+        didSet {
+            guard !isLoading else { return }
+            settings.localLLMBaseURLString = localLLMBaseURL
+            NotificationCenter.default.post(name: .quietNotesSettingsChanged, object: nil)
+        }
+    }
+    @Published var localLLMModel: String = SettingsStore.defaultLocalLLMModel {
+        didSet {
+            guard !isLoading else { return }
+            settings.localLLMModel = localLLMModel
+            NotificationCenter.default.post(name: .quietNotesSettingsChanged, object: nil)
+        }
+    }
     @Published var groqStatus: KeyValidationStatus = .unknown
     @Published var openAIStatus: KeyValidationStatus = .unknown
+    @Published var localLLMStatus: KeyValidationStatus = .unknown
+    @Published var fetchedLocalModels: [String] = []
     @Published var keychainErrorMessage: String?
 
     @Published var micStatus: AVAuthorizationStatus = .notDetermined
     @Published var micGranted: Bool = false
     @Published var screenRecordingGranted: Bool = false
+    @Published var speechStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
+    @Published var speechGranted: Bool = false
 
     private let settings = SettingsStore.shared
     private let keychain = KeychainStore()
@@ -570,7 +677,32 @@ final class OnboardingViewModel: ObservableObject {
             keychainErrorMessage = "Could not read OpenAI key from Keychain: \(error.localizedDescription)"
         }
         openAIBaseURL = settings.openAIBaseURLString
+        transcriptionProvider = settings.transcriptionProvider
+        appleSpeechLocale = settings.appleSpeechLocale
+        summarizationProvider = settings.summarizationProvider
+        localLLMBaseURL = settings.localLLMBaseURLString
+        localLLMModel = settings.localLLMModel
         refreshPermissions()
+    }
+
+    var transcriptionSummary: String {
+        switch transcriptionProvider {
+        case .groq:
+            return groqKey.isEmpty ? "Groq Whisper (key needed)" : "Groq Whisper"
+        case .appleSpeech:
+            return "Apple Speech (\(appleSpeechLocale.displayName))"
+        }
+    }
+
+    var summarizationSummary: String {
+        switch summarizationProvider {
+        case .openAI:
+            return openAIKey.isEmpty ? "OpenAI (key needed)" : "OpenAI (\(settings.openAIModel))"
+        case .localLLM:
+            return "Local LLM (\(localLLMModel))"
+        case .none:
+            return "Transcript Only (No AI)"
+        }
     }
 
     func selectPreset(_ preset: NotesStoragePreset) {
@@ -692,10 +824,41 @@ final class OnboardingViewModel: ObservableObject {
         }
     }
 
+    func validateLocalLLM() {
+        localLLMStatus = .checking
+        let url = SettingsStore.resolveURL(localLLMBaseURL, fallback: SettingsStore.defaultLocalLLMBaseURLString)
+        Task {
+            let models = await OpenAIModelCatalog.fetch(baseURL: url, apiKey: "")
+            if let models, !models.isEmpty {
+                fetchedLocalModels = models
+                if !models.contains(localLLMModel) {
+                    localLLMModel = models[0]
+                }
+                localLLMStatus = .valid
+            } else {
+                let reachable = (try? await openAIClient.validateConnection(baseURL: url)) ?? false
+                localLLMStatus = reachable ? .valid : .invalid
+            }
+        }
+    }
+
     func refreshPermissions() {
         micStatus = AudioPermissions.microphoneAuthorizationStatus()
         micGranted = AudioPermissions.isMicrophoneGranted()
         screenRecordingGranted = AudioPermissions.isScreenRecordingGranted()
+        speechStatus = AudioPermissions.speechRecognitionStatus()
+        speechGranted = AudioPermissions.isSpeechRecognitionGranted()
+    }
+
+    func requestSpeechRecognition() {
+        if speechStatus == .notDetermined {
+            Task {
+                _ = await AudioPermissions.requestSpeechRecognitionAccess()
+                refreshPermissions()
+            }
+        } else {
+            AudioPermissions.openSpeechRecognitionSettings()
+        }
     }
 
     func requestMicrophone() {

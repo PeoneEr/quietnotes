@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Speech
 
 /// The app's only additional window besides the menu bar itself — spec:
 /// api-key-management "Key entry UI" and obsidian-export "Vault folder
@@ -10,13 +11,41 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Groq") {
-                keyRow(provider: .groq, value: $viewModel.groqKey, status: viewModel.groqStatus) {
-                    viewModel.validate(.groq)
+            Section("Transcription") {
+                Picker("Engine", selection: $viewModel.transcriptionProvider) {
+                    ForEach(TranscriptionProvider.allCases, id: \.self) { provider in
+                        Text(provider.displayName).tag(provider)
+                    }
                 }
-                Text("Used for transcription (Whisper). Stored only in the macOS Keychain — this app ships with no bundled key of its own, see README.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+
+                if viewModel.transcriptionProvider == .groq {
+                    keyRow(provider: .groq, value: $viewModel.groqKey, status: viewModel.groqStatus) {
+                        viewModel.validate(.groq)
+                    }
+                    Text("Uses Groq Whisper API (~$0.04/hr). Key stored only in the macOS Keychain.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker("Language", selection: $viewModel.appleSpeechLocale) {
+                        ForEach(AppleSpeechLocale.allCases, id: \.self) { locale in
+                            Text(locale.displayName).tag(locale)
+                        }
+                    }
+                    LabeledContent("Permission") {
+                        HStack {
+                            Text(viewModel.speechGranted ? "Granted" : "Required")
+                                .foregroundStyle(viewModel.speechGranted ? .green : .orange)
+                            if !viewModel.speechGranted {
+                                Button(viewModel.speechStatus == .notDetermined ? "Grant Access" : "Open Settings") {
+                                    viewModel.requestSpeechRecognition()
+                                }
+                            }
+                        }
+                    }
+                    Text("Runs completely offline on your Mac using Apple Speech Recognition — no API key required.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("Notes Storage") {
@@ -48,21 +77,64 @@ struct SettingsView: View {
                     .truncationMode(.middle)
             }
 
-            Section("OpenAI") {
-                keyRow(provider: .openAI, value: $viewModel.openAIKey, status: viewModel.openAIStatus) {
-                    viewModel.validate(.openAI)
-                }
-                TextField("Base URL", text: $viewModel.openAIBaseURL, prompt: Text(SettingsStore.defaultOpenAIBaseURLString))
-                Picker("Model", selection: $viewModel.openAIModel) {
-                    ForEach(viewModel.availableModels, id: \.self) { model in
-                        Text(model).tag(model)
+            Section("Summarization") {
+                Picker("Engine", selection: $viewModel.summarizationProvider) {
+                    ForEach(SummarizationProvider.allCases, id: \.self) { provider in
+                        Text(provider.displayName).tag(provider)
                     }
                 }
-                Text("Used for meeting summarization. Leave Base URL empty to use OpenAI directly, or point it at an OpenAI-compatible gateway (e.g. a work LLM proxy). The model list is fetched from the endpoint.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let hint = viewModel.modelListHint {
-                    Text(hint)
+
+                switch viewModel.summarizationProvider {
+                case .openAI:
+                    keyRow(provider: .openAI, value: $viewModel.openAIKey, status: viewModel.openAIStatus) {
+                        viewModel.validate(.openAI)
+                    }
+                    TextField("Base URL", text: $viewModel.openAIBaseURL, prompt: Text(SettingsStore.defaultOpenAIBaseURLString))
+                    Picker("Model", selection: $viewModel.openAIModel) {
+                        ForEach(viewModel.availableModels, id: \.self) { model in
+                            Text(model).tag(model)
+                        }
+                    }
+                    Text("Leave Base URL empty to use OpenAI directly, or point it at an OpenAI-compatible gateway. Models are fetched from /models.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let hint = viewModel.modelListHint {
+                        Text(hint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                case .localLLM:
+                    HStack {
+                        Text("Presets")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Ollama (:11434)") {
+                            viewModel.localLLMBaseURL = SettingsStore.defaultLocalLLMBaseURLString
+                        }
+                        Button("LM Studio (:1234)") {
+                            viewModel.localLLMBaseURL = SettingsStore.lmStudioBaseURLString
+                        }
+                    }
+                    TextField("Base URL", text: $viewModel.localLLMBaseURL, prompt: Text(SettingsStore.defaultLocalLLMBaseURLString))
+                    HStack {
+                        TextField("Model", text: $viewModel.localLLMModel, prompt: Text(SettingsStore.defaultLocalLLMModel))
+                        Button("Test & Load") { viewModel.validateLocalLLM() }
+                        statusIcon(viewModel.localLLMStatus)
+                    }
+                    if let localModels = viewModel.fetchedLocalModels, !localModels.isEmpty {
+                        Picker("Detected Models", selection: $viewModel.localLLMModel) {
+                            ForEach(localModels, id: \.self) { model in
+                                Text(model).tag(model)
+                            }
+                        }
+                    }
+                    Text("Talks to any local OpenAI-compatible server (Ollama, LM Studio) with no API key required.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                case .none:
+                    Text("Skips AI summarization and saves the transcript (plus any live notes) directly as Markdown.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -137,8 +209,11 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 600)
+        .frame(width: 520, height: 620)
         .onAppear { viewModel.load() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            viewModel.refreshSpeechPermission()
+        }
     }
 
     private var shortcutField: some View {
@@ -216,6 +291,33 @@ final class SettingsViewModel: ObservableObject {
     }
     @Published var groqStatus: KeyValidationStatus = .unknown
     @Published var openAIStatus: KeyValidationStatus = .unknown
+    @Published var localLLMStatus: KeyValidationStatus = .unknown
+    @Published var transcriptionProvider: TranscriptionProvider = .groq {
+        didSet { guard !isLoading else { return }; settings.transcriptionProvider = transcriptionProvider }
+    }
+    @Published var appleSpeechLocale: AppleSpeechLocale = .system {
+        didSet { guard !isLoading else { return }; settings.appleSpeechLocale = appleSpeechLocale }
+    }
+    @Published var summarizationProvider: SummarizationProvider = .openAI {
+        didSet {
+            guard !isLoading else { return }
+            settings.summarizationProvider = summarizationProvider
+            refreshModels(debounce: false)
+        }
+    }
+    @Published var localLLMBaseURL: String = SettingsStore.defaultLocalLLMBaseURLString {
+        didSet {
+            guard !isLoading else { return }
+            settings.localLLMBaseURLString = localLLMBaseURL
+            refreshModels()
+        }
+    }
+    @Published var localLLMModel: String = SettingsStore.defaultLocalLLMModel {
+        didSet { guard !isLoading else { return }; settings.localLLMModel = localLLMModel }
+    }
+    @Published private(set) var fetchedLocalModels: [String]?
+    @Published var speechStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
+    @Published var speechGranted: Bool = false
     @Published var vaultFolder: URL?
     @Published var notesFolderLayout: NotesFolderLayout = .dailyFolders {
         didSet {
@@ -399,6 +501,11 @@ final class SettingsViewModel: ObservableObject {
         vaultFolder = settings.vaultFolder
         notesFolderLayout = settings.notesFolderLayout
         notesMarkdownStyle = settings.notesMarkdownStyle
+        transcriptionProvider = settings.transcriptionProvider
+        appleSpeechLocale = settings.appleSpeechLocale
+        summarizationProvider = settings.summarizationProvider
+        localLLMBaseURL = settings.localLLMBaseURLString
+        localLLMModel = settings.localLLMModel
     }
 
     func load() {
@@ -417,12 +524,52 @@ final class SettingsViewModel: ObservableObject {
         vaultFolder = settings.vaultFolder
         notesFolderLayout = settings.notesFolderLayout
         notesMarkdownStyle = settings.notesMarkdownStyle
+        transcriptionProvider = settings.transcriptionProvider
+        appleSpeechLocale = settings.appleSpeechLocale
+        summarizationProvider = settings.summarizationProvider
+        localLLMBaseURL = settings.localLLMBaseURLString
+        localLLMModel = settings.localLLMModel
         openAIModel = settings.openAIModel
         openAIBaseURL = settings.openAIBaseURLString
         hotKeyCombo = settings.hotKeyCombo
         notebookHotKeyCombo = settings.notebookHotKeyCombo
         automaticallyChecksForUpdates = UpdateManager.shared.automaticallyChecksForUpdates
+        refreshSpeechPermission()
         refreshModels(debounce: false)
+    }
+
+    func refreshSpeechPermission() {
+        speechStatus = AudioPermissions.speechRecognitionStatus()
+        speechGranted = AudioPermissions.isSpeechRecognitionGranted()
+    }
+
+    func requestSpeechRecognition() {
+        if speechStatus == .notDetermined {
+            Task {
+                _ = await AudioPermissions.requestSpeechRecognitionAccess()
+                refreshSpeechPermission()
+            }
+        } else {
+            AudioPermissions.openSpeechRecognitionSettings()
+        }
+    }
+
+    func validateLocalLLM() {
+        localLLMStatus = .checking
+        let baseURL = SettingsStore.resolveURL(localLLMBaseURL, fallback: SettingsStore.defaultLocalLLMBaseURLString)
+        Task {
+            let models = await OpenAIModelCatalog.fetch(baseURL: baseURL, apiKey: "")
+            if let models, !models.isEmpty {
+                fetchedLocalModels = models
+                if !models.contains(localLLMModel) {
+                    localLLMModel = models[0]
+                }
+                localLLMStatus = .valid
+            } else {
+                let reachable = (try? await openAIClient.validateConnection(baseURL: baseURL)) ?? false
+                localLLMStatus = reachable ? .valid : .invalid
+            }
+        }
     }
 
     /// (Re)loads the model list in the background. Each call cancels the
@@ -431,6 +578,20 @@ final class SettingsViewModel: ObservableObject {
     /// `openAIModel` — the saved choice is only ever changed by the user.
     func refreshModels(debounce: Bool = true) {
         modelRefreshTask?.cancel()
+        if summarizationProvider == .localLLM {
+            let baseURL = settings.localLLMBaseURL
+            modelRefreshTask = Task { [weak self] in
+                if debounce {
+                    try? await Task.sleep(nanoseconds: Self.modelRefreshDebounce)
+                }
+                guard !Task.isCancelled else { return }
+                let models = await OpenAIModelCatalog.fetch(baseURL: baseURL, apiKey: "")
+                guard !Task.isCancelled, let self else { return }
+                self.fetchedLocalModels = models
+            }
+            return
+        }
+
         let key = openAIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
             fetchedModels = nil

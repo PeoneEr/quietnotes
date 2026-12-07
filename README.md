@@ -19,9 +19,10 @@ Release builds are signed with a Developer ID certificate and notarized by Apple
 - **Records** microphone and system audio simultaneously (via
   ScreenCaptureKit — no virtual audio driver / BlackHole needed) while you're
   in a meeting, in any app.
-- **Transcribes** the recording with Groq's `whisper-large-v3-turbo`.
-- **Summarizes** the transcript into a summary, key points, and action items
-  with OpenAI's Chat Completions API.
+- **Transcribes** via Groq's `whisper-large-v3-turbo` **or** built-in on-device
+  **Apple Speech** (offline, free, no API key required).
+- **Summarizes** via OpenAI, a **Local LLM** (**Ollama / LM Studio**, no key),
+  or exports **Transcript Only** (no AI).
 - **Auto-updates (Sparkle 2)** — built-in EdDSA-signed OTA updates via
   **Check for Updates…** in the menu bar and Settings.
 - **Exports** the result as a plain Markdown file into any folder you choose —
@@ -40,11 +41,10 @@ Release builds are signed with a Developer ID certificate and notarized by Apple
 ## Requirements
 
 - macOS 13 (Ventura) or later
-- A [Groq](https://console.groq.com) API key (Whisper transcription — usage
-  billed to your account, ~$0.04/hr of audio)
-- An [OpenAI](https://platform.openai.com) API key (summarization — usage
-  billed to your account, default model `gpt-5.4-mini`), or a Bearer-token
-  API key for any OpenAI-compatible gateway (see **Base URL** below)
+- Either **zero API keys** (built-in on-device **Apple Speech** + **Ollama /
+  LM Studio** or **Transcript Only**), or your own [Groq](https://console.groq.com)
+  / [OpenAI](https://platform.openai.com) API keys (or any OpenAI-compatible
+  gateway) — stored only in the macOS Keychain
 - Full Xcode (not just Command Line Tools) if you want to build/run tests —
   see [Building](#building)
 

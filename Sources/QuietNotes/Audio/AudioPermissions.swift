@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import AppKit
 import AVFoundation
+import Speech
 
 /// ScreenCaptureKit's system-audio capture is gated behind the same TCC
 /// permission as screen recording, even when no video is ever read —
@@ -22,6 +23,29 @@ enum AudioPermissions {
 
     static func openMicrophoneSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    static func speechRecognitionStatus() -> SFSpeechRecognizerAuthorizationStatus {
+        SFSpeechRecognizer.authorizationStatus()
+    }
+
+    static func isSpeechRecognitionGranted() -> Bool {
+        SFSpeechRecognizer.authorizationStatus() == .authorized
+    }
+
+    static func requestSpeechRecognitionAccess() async -> Bool {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status == .authorized)
+            }
+        }
+    }
+
+    static func openSpeechRecognitionSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition") else {
             return
         }
         NSWorkspace.shared.open(url)

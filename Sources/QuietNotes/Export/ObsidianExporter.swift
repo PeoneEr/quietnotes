@@ -34,8 +34,15 @@ struct ObsidianExporter {
         guard let vaultFolder = settings.vaultFolder else {
             throw ExportError.noVaultFolderConfigured
         }
-        guard let notes = session.notes else {
-            throw ExportError.writeFailed(underlying: ProviderError.malformedResponse("no notes to export"))
+
+        let trimmedTranscript = session.transcript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let markdown: String
+        if let notes = session.notes {
+            markdown = renderMarkdown(session: session, notes: notes)
+        } else if !trimmedTranscript.isEmpty {
+            markdown = renderTranscriptOnlyMarkdown(session: session, transcript: trimmedTranscript)
+        } else {
+            throw ExportError.writeFailed(underlying: ProviderError.malformedResponse("no notes or transcript to export"))
         }
 
         let layout = settings.notesFolderLayout
@@ -61,7 +68,6 @@ struct ObsidianExporter {
         let fileURL = targetFolder.appendingPathComponent(
             filename(for: session, existingNames: existingNames, layout: layout)
         )
-        let markdown = renderMarkdown(session: session, notes: notes)
 
         do {
             try markdown.write(to: fileURL, atomically: true, encoding: .utf8)
@@ -155,6 +161,54 @@ struct ObsidianExporter {
             ("## Что можно улучшить", renderBullets(notes.improvements))
         ]
 
+        return formatSections(
+            session: session,
+            displayTitle: displayTitle,
+            dateString: dateString,
+            timeString: timeOnly.string(from: session.startedAt),
+            isoFormatter: isoFormatter,
+            sections: sections
+        )
+    }
+
+    private func renderTranscriptOnlyMarkdown(session: RecordingSession, transcript: String) -> String {
+        let isoFormatter = ISO8601DateFormatter()
+        isoFormatter.timeZone = .current
+        let dateOnly = DateFormatter()
+        dateOnly.dateFormat = "yyyy-MM-dd"
+        dateOnly.timeZone = .current
+        let timeOnly = DateFormatter()
+        timeOnly.dateFormat = "HH:mm"
+        timeOnly.timeZone = .current
+
+        let dateString = dateOnly.string(from: session.startedAt)
+        let displayTitle = "Запись встречи \(dateString)"
+
+        var sections: [(heading: String, content: String)] = []
+        let trimmedLiveNotes = session.liveNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedLiveNotes.isEmpty {
+            sections.append(("## Заметки", trimmedLiveNotes))
+        }
+        sections.append(("## Транскрипт", transcript))
+
+        return formatSections(
+            session: session,
+            displayTitle: displayTitle,
+            dateString: dateString,
+            timeString: timeOnly.string(from: session.startedAt),
+            isoFormatter: isoFormatter,
+            sections: sections
+        )
+    }
+
+    private func formatSections(
+        session: RecordingSession,
+        displayTitle: String,
+        dateString: String,
+        timeString: String,
+        isoFormatter: ISO8601DateFormatter,
+        sections: [(heading: String, content: String)]
+    ) -> String {
         switch settings.notesMarkdownStyle {
         case .obsidianFrontmatter:
             var frontmatter = "---\n"
@@ -170,7 +224,7 @@ struct ObsidianExporter {
             return frontmatter + body
 
         case .plainMarkdown:
-            let header = "# \(displayTitle)\n\n_\(dateString), \(timeOnly.string(from: session.startedAt)) · \(session.durationMinutes) мин_\n\n"
+            let header = "# \(displayTitle)\n\n_\(dateString), \(timeString) · \(session.durationMinutes) мин_\n\n"
             let body = sections.map { "\($0.heading)\n\n\($0.content)" }.joined(separator: "\n\n") + "\n"
             return header + body
         }

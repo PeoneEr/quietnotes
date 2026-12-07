@@ -153,13 +153,24 @@ struct OpenAISummarizationClient {
     ///   has none — the request is then identical to what this method sent
     ///   before that field existed.
     func summarize(transcript: String, liveNotes: String) async throws -> MeetingNotes {
-        guard let apiKey = try keychain.get(.openAI), !apiKey.isEmpty else {
+        let baseURL = settings.effectiveSummarizationBaseURL
+        let model = settings.effectiveSummarizationModel
+        let allowEmptyKey = settings.summarizationProvider == .localLLM || SettingsStore.isLoopbackURL(baseURL)
+
+        let rawKey: String? = allowEmptyKey ? (try? keychain.get(.openAI)) : (try keychain.get(.openAI))
+        let apiKey = rawKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !allowEmptyKey && apiKey.isEmpty {
             throw ProviderError.missingAPIKey(.openAI)
         }
-        let model = settings.openAIModel
 
         return try await RetryPolicy.run(isRetryable: isRetryableHTTPError, delayBeforeRetry: retryDelay) {
-            try await performRequest(transcript: transcript, liveNotes: liveNotes, apiKey: apiKey, model: model)
+            try await performRequest(
+                transcript: transcript,
+                liveNotes: liveNotes,
+                apiKey: apiKey,
+                model: model,
+                baseURL: baseURL
+            )
         }
     }
 
@@ -167,18 +178,54 @@ struct OpenAISummarizationClient {
     /// models) that only checks the key is accepted, without spending
     /// tokens on a real completion.
     func validateKey(_ apiKey: String) async throws -> Bool {
-        var request = URLRequest(url: OpenAIEndpoint.models(baseURL: settings.openAIBaseURL))
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        try await validateConnection(baseURL: settings.openAIBaseURL, apiKey: apiKey)
+    }
+
+    func validateConnection(baseURL: URL, apiKey: String = "") async throws -> Bool {
+        var request = URLRequest(url: OpenAIEndpoint.models(baseURL: baseURL))
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "Authorization")
+        }
 
         let (_, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { return false }
         return http.statusCode == 200
     }
 
-    private func performRequest(transcript: String, liveNotes: String, apiKey: String, model: String) async throws -> MeetingNotes {
-        var request = URLRequest(url: OpenAIEndpoint.chatCompletions(baseURL: settings.openAIBaseURL))
+    /// Strips optional markdown code fences (e.g. ```json ... ```) and
+    /// surrounding prose that local LLMs occasionally emit around JSON.
+    static func extractJSONObject(from raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("```") {
+            if let firstNewline = text.firstIndex(of: "\n") {
+                text = String(text[text.index(after: firstNewline)...])
+            }
+            if let lastFence = text.range(of: "```", options: .backwards) {
+                text = String(text[..<lastFence.lowerBound])
+            }
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let firstBrace = text.firstIndex(of: "{"),
+           let lastBrace = text.lastIndex(of: "}"),
+           firstBrace <= lastBrace {
+            return String(text[firstBrace...lastBrace])
+        }
+        return text
+    }
+
+    private func performRequest(
+        transcript: String,
+        liveNotes: String,
+        apiKey: String,
+        model: String,
+        baseURL: URL
+    ) async throws -> MeetingNotes {
+        var request = URLRequest(url: OpenAIEndpoint.chatCompletions(baseURL: baseURL))
         request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if !apiKey.isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let payload: [String: Any] = [
@@ -246,8 +293,11 @@ struct OpenAISummarizationClient {
         }
 
         let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
-        guard let contentString = decoded.choices.first?.message.content,
-              let contentData = contentString.data(using: .utf8) else {
+        guard let contentString = decoded.choices.first?.message.content else {
+            throw ProviderError.malformedResponse("empty choices")
+        }
+        let jsonString = Self.extractJSONObject(from: contentString)
+        guard let contentData = jsonString.data(using: .utf8) else {
             throw ProviderError.malformedResponse("empty choices")
         }
         let notesPayload = try JSONDecoder().decode(NotesPayload.self, from: contentData)

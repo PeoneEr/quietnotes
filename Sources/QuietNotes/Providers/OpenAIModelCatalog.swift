@@ -63,7 +63,10 @@ enum OpenAIModelCatalog {
     static func fetch(baseURL: URL, apiKey: String, session: URLSession = .shared) async -> [String]? {
         var request = URLRequest(url: OpenAIEndpoint.models(baseURL: baseURL))
         request.timeoutInterval = requestTimeout
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        }
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             return nil
