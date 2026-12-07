@@ -98,7 +98,8 @@ python3 "${ROOT_DIR}/scripts/update-appcast.py" \
   --url "${DOWNLOAD_URL}" \
   --signature "${ED_SIGNATURE}" \
   --length "${DMG_BYTES}" \
-  --notes-url "${NOTES_URL}"
+  --changelog "${ROOT_DIR}/CHANGELOG.md" \
+  --full-notes-url "${NOTES_URL}"
 
 if command -v xmllint >/dev/null 2>&1; then
   xmllint --noout "${APPCAST_PATH}"
