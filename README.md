@@ -22,6 +22,8 @@ Release builds are signed with a Developer ID certificate and notarized by Apple
 - **Transcribes** the recording with Groq's `whisper-large-v3-turbo`.
 - **Summarizes** the transcript into a summary, key points, and action items
   with OpenAI's Chat Completions API.
+- **Auto-updates (Sparkle 2)** — built-in EdDSA-signed OTA updates via
+  **Check for Updates…** in the menu bar and Settings.
 - **Exports** the result as a plain Markdown file into any folder you choose —
   either standard Markdown in a single folder (`YYYY-MM-DD-HHmm-slug.md`) or
   daily subfolders with YAML frontmatter for Obsidian (`YYYY-MM-DD/HHmm-slug.md`),

@@ -109,6 +109,21 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Updates") {
+                Toggle("Automatically check for updates", isOn: $viewModel.automaticallyChecksForUpdates)
+                    .disabled(!viewModel.updatesAvailable)
+                HStack {
+                    Text("Version \(UpdateManager.versionDisplay())")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Check for Updates…") {
+                        viewModel.checkForUpdates()
+                    }
+                    .disabled(!viewModel.updatesAvailable)
+                }
+            }
+
             Section {
                 HStack {
                     Text("Need to re-check folder, API keys, or macOS permissions?")
@@ -122,7 +137,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 560)
+        .frame(width: 500, height: 600)
         .onAppear { viewModel.load() }
     }
 
@@ -261,6 +276,16 @@ final class SettingsViewModel: ObservableObject {
     }
     @Published var isRecordingNotebookShortcut = false
     @Published var notebookShortcutErrorMessage: String?
+    @Published var automaticallyChecksForUpdates: Bool = false {
+        didSet {
+            guard !isLoading else { return }
+            UpdateManager.shared.automaticallyChecksForUpdates = automaticallyChecksForUpdates
+        }
+    }
+
+    var updatesAvailable: Bool {
+        UpdateManager.shared.isAvailable
+    }
 
     /// Guards the `didSet` observers above while `load()` is populating
     /// fields from the Keychain/UserDefaults. Without this, every
@@ -396,6 +421,7 @@ final class SettingsViewModel: ObservableObject {
         openAIBaseURL = settings.openAIBaseURLString
         hotKeyCombo = settings.hotKeyCombo
         notebookHotKeyCombo = settings.notebookHotKeyCombo
+        automaticallyChecksForUpdates = UpdateManager.shared.automaticallyChecksForUpdates
         refreshModels(debounce: false)
     }
 
@@ -496,5 +522,9 @@ final class SettingsViewModel: ObservableObject {
     func resetNotebookShortcut() {
         notebookShortcutErrorMessage = nil
         notebookHotKeyCombo = HotKeyCombo.defaultNotebookCombo
+    }
+
+    func checkForUpdates() {
+        UpdateManager.shared.checkForUpdates()
     }
 }

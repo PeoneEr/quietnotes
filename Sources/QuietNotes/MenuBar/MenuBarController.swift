@@ -218,6 +218,9 @@ final class MenuBarController: NSObject {
         let openFolderItem = NSMenuItem(title: "Open Notes Folder", action: #selector(openNotesFolder), keyEquivalent: "")
         openFolderItem.isEnabled = SettingsStore.shared.vaultFolder != nil
         menu.addItem(openFolderItem)
+        let updatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updatesItem.isEnabled = UpdateManager.shared.isAvailable
+        menu.addItem(updatesItem)
         menu.addItem(withTitle: "Setup Wizard…", action: #selector(openOnboarding), keyEquivalent: "")
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
@@ -322,7 +325,7 @@ final class MenuBarController: NSObject {
     @objc private func openSettings() {
         if settingsWindow == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 500, height: 560),
+                contentRect: NSRect(x: 0, y: 0, width: 500, height: 600),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
@@ -339,6 +342,10 @@ final class MenuBarController: NSObject {
 
     @objc private func openOnboarding() {
         onboardingController.show()
+    }
+
+    @objc private func checkForUpdates() {
+        UpdateManager.shared.checkForUpdates()
     }
 
     @objc private func handleSettingsChanged() {
