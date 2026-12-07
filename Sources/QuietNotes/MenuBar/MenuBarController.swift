@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Owns the app's only UI surface — a menu bar status item. No Dock icon,
 /// no main window — spec: menu-bar-control "Start/stop recording control",
@@ -24,6 +25,7 @@ final class MenuBarController: NSObject {
 
     private var settingsWindow: NSWindow?
     private let onboardingController = OnboardingWindowController()
+    private let importController = ImportAudioWindowController()
     private let notebookPanel = NotebookPanelController()
 
     private let globalHotKey = GlobalHotKey()
@@ -189,6 +191,8 @@ final class MenuBarController: NSObject {
             notebookItem.keyEquivalentModifierMask = notebookCombo.modifiers
             menu.addItem(notebookItem)
         }
+
+        menu.addItem(withTitle: "Import Audio File…", action: #selector(importAudioFile), keyEquivalent: "i")
 
         if !recentSessions.isEmpty {
             menu.addItem(.separator())
@@ -372,6 +376,50 @@ final class MenuBarController: NSObject {
 
     @objc private func quit() {
         NSApp.terminate(nil)
+    }
+
+    @objc private func importAudioFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Audio Recording"
+        panel.message = "Choose an audio recording (.m4a, .wav, .mp3, .caf) to transcribe and summarize."
+        var allowedTypes: [UTType] = [.audio, .mpeg4Audio, .wav, .mp3, .aiff]
+        for ext in ["caf", "flac"] {
+            if let type = UTType(filenameExtension: ext) {
+                allowedTypes.append(type)
+            }
+        }
+        panel.allowedContentTypes = allowedTypes
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
+
+        importController.show(fileURL: selectedURL) { [weak self] fileURL, liveNotes in
+            guard let self else { return }
+            try await self.processImportedAudio(fileURL: fileURL, liveNotes: liveNotes)
+        }
+    }
+
+    private func processImportedAudio(fileURL: URL, liveNotes: String) async throws {
+        let sessionID = UUID()
+        let imported = try await Task.detached {
+            try AudioImporter.importAudio(from: fileURL, sessionID: sessionID)
+        }.value
+
+        let session = RecordingSession(id: sessionID, startedAt: imported.recordedAt)
+        session.endedAt = imported.recordedAt.addingTimeInterval(imported.durationSeconds)
+        session.audioFileURL = imported.audioURL
+        session.liveNotes = liveNotes
+        session.update(stage: .transcribing)
+
+        addRecent(session)
+        rebuildMenu()
+
+        Task {
+            await pipeline.process(session: session)
+        }
     }
 
     /// Fired by the global shortcut and by clicking the menu's Start/Stop

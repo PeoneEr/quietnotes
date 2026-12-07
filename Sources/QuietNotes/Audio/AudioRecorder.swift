@@ -61,9 +61,11 @@ final class AudioRecorder: NSObject {
     /// gets persisted (see SessionStore) specifically to survive a
     /// relaunch needs its audio to survive too, and the OS is free to
     /// clean temp between runs.
-    init(workingDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    static let defaultWorkingDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("QuietNotes", isDirectory: true)
-        .appendingPathComponent("Recordings", isDirectory: true)) {
+        .appendingPathComponent("Recordings", isDirectory: true)
+
+    init(workingDirectory: URL = AudioRecorder.defaultWorkingDirectory) {
         self.workingDirectory = workingDirectory
         super.init()
     }
@@ -75,12 +77,13 @@ final class AudioRecorder: NSObject {
     /// they can still be sitting in `workingDirectory` even though no
     /// mixdown ever happened for this session. Returns nil if nothing
     /// usable is found (nothing was ever captured for `sessionID` on
-    /// this instance, or one side never produced a file at all).
+    /// this instance).
     func recoverInterruptedRecording(sessionID: UUID) -> URL? {
         let systemURL = workingDirectory.appendingPathComponent("system-\(sessionID.uuidString).caf")
         let micURL = workingDirectory.appendingPathComponent("mic-\(sessionID.uuidString).caf")
-        guard FileManager.default.fileExists(atPath: systemURL.path),
-              FileManager.default.fileExists(atPath: micURL.path) else {
+        let systemExists = FileManager.default.fileExists(atPath: systemURL.path)
+        let micExists = FileManager.default.fileExists(atPath: micURL.path)
+        guard systemExists || micExists else {
             return nil
         }
         return try? mixDown(systemURL: systemURL, micURL: micURL, sessionID: sessionID)
@@ -261,15 +264,34 @@ final class AudioRecorder: NSObject {
     /// and writes the result. Source files are deleted only after the
     /// output file is completely written.
     private func mixDown(systemURL: URL, micURL: URL, sessionID: UUID) throws -> URL {
-        let systemFile = try AVAudioFile(forReading: systemURL)
-        let micFile = try AVAudioFile(forReading: micURL)
+        let systemFile = FileManager.default.fileExists(atPath: systemURL.path)
+            ? (try? AVAudioFile(forReading: systemURL))
+            : nil
+        let micFile = FileManager.default.fileExists(atPath: micURL.path)
+            ? (try? AVAudioFile(forReading: micURL))
+            : nil
 
-        let mixFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
-        let totalFrames = max(systemFile.length, micFile.length)
+        let systemTotalFrames = systemFile?.length ?? 0
+        let micTotalFrames = micFile?.length ?? 0
+        let totalFrames = max(systemTotalFrames, micTotalFrames)
         guard totalFrames > 0 else {
             throw AudioRecorderError.mixdownFailed("no audio captured")
         }
 
+        let outputURL = workingDirectory.appendingPathComponent("meeting-\(sessionID.uuidString).wav")
+        if systemTotalFrames == 0 || micTotalFrames == 0 {
+            let singleURL = systemTotalFrames > 0 ? systemURL : micURL
+            _ = try AudioImporter.convertToTranscriptionWAV(from: singleURL, to: outputURL)
+            try? FileManager.default.removeItem(at: systemURL)
+            try? FileManager.default.removeItem(at: micURL)
+            return outputURL
+        }
+
+        guard let systemFile, let micFile else {
+            throw AudioRecorderError.mixdownFailed("missing intermediate audio track")
+        }
+
+        let mixFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let outputFormat = Self.transcriptionOutputFormat
         guard let converter = AVAudioConverter(from: mixFormat, to: outputFormat) else {
             throw AudioRecorderError.mixdownFailed("could not create format converter")
@@ -285,7 +307,6 @@ final class AudioRecorder: NSObject {
             throw AudioRecorderError.mixdownFailed("could not allocate output block buffer")
         }
 
-        let outputURL = workingDirectory.appendingPathComponent("meeting-\(sessionID.uuidString).wav")
         let partialURL = workingDirectory.appendingPathComponent("meeting-\(sessionID.uuidString).wav.partial")
         try? FileManager.default.removeItem(at: partialURL)
 

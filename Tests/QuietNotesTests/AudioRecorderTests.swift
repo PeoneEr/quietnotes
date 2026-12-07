@@ -23,13 +23,15 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertNil(recorder.recoverInterruptedRecording(sessionID: UUID()))
     }
 
-    func testRecoverInterruptedRecordingReturnsNilWhenOnlyOneSourceExists() throws {
+    func testRecoverInterruptedRecordingRecoversWhenOnlyOneSourceExists() throws {
         let sessionID = UUID()
         try writeSilentCAF(named: "system-\(sessionID.uuidString).caf", frames: 480)
-        // No matching mic-*.caf — e.g. the process died before the
-        // microphone tap ever installed.
+        // Single-source recovery preserves captured audio when only one track exists.
 
-        XCTAssertNil(recorder.recoverInterruptedRecording(sessionID: sessionID))
+        let recovered = try XCTUnwrap(recorder.recoverInterruptedRecording(sessionID: sessionID))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recovered.path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: tempDir.appendingPathComponent("system-\(sessionID.uuidString).caf").path))
     }
 
     func testRecoverInterruptedRecordingMixesDownLeftoverFiles() throws {

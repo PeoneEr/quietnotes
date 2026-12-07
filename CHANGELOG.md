@@ -2,6 +2,12 @@
 
 All notable changes to QuietNotes are documented in this file.
 
+## 0.5.0 (2026-12-07)
+
+### Added
+- **Import Audio File…** (`⌘I`) in the menu bar to process external recordings (`.m4a` from iPhone Voice Memos, `.wav`, `.mp3`, `.caf`, `.aiff`, `.flac`) with optional meeting notes (`liveNotes`) and non-destructive 16 kHz mono conversion.
+- Mic-only recording safeguard in `AudioRecorder` so recordings and crash recovery still succeed even when system audio produced no frames.
+
 ## 0.4.0 (2026-12-07)
 
 ### Added

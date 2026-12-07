@@ -18,7 +18,8 @@ Release builds are signed with a Developer ID certificate and notarized by Apple
 
 - **Records** microphone and system audio simultaneously (via
   ScreenCaptureKit — no virtual audio driver / BlackHole needed) while you're
-  in a meeting, in any app.
+  in a meeting, in any app — or **imports external audio** (`.m4a`, `.wav`,
+  `.mp3`, `.caf`, `.flac`) via **Import Audio File…** (`⌘I`) with optional notes.
 - **Transcribes** via Groq's `whisper-large-v3-turbo` **or** built-in on-device
   **Apple Speech** (offline, free, no API key required).
 - **Summarizes** via OpenAI, a **Local LLM** (**Ollama / LM Studio**, no key),
