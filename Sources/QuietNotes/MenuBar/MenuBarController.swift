@@ -23,6 +23,7 @@ final class MenuBarController: NSObject {
     private let maxRecentSessions = 5
 
     private var settingsWindow: NSWindow?
+    private let onboardingController = OnboardingWindowController()
     private let notebookPanel = NotebookPanelController()
 
     private let globalHotKey = GlobalHotKey()
@@ -89,7 +90,7 @@ final class MenuBarController: NSObject {
         // made the app look hung for however long that took right after
         // a crash/relaunch.
         rebuildMenu()
-        promptForVaultFolderIfNeeded()
+        presentOnboardingIfNeeded()
         registerGlobalHotKey(rollbackTo: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleShortcutChanged),
@@ -99,6 +100,14 @@ final class MenuBarController: NSObject {
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleNotebookShortcutChanged),
             name: .quietNotesNotebookShortcutChanged, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleSettingsChanged),
+            name: .quietNotesSettingsChanged, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(openOnboarding),
+            name: .quietNotesOpenOnboarding, object: nil
         )
         Task { [weak self] in
             await self?.reconcileInterruptedSessions()
@@ -136,21 +145,12 @@ final class MenuBarController: NSObject {
         rebuildMenu()
     }
 
-    /// First-run nudge — spec: obsidian-export "Vault folder configuration".
-    /// Export already refuses to run without a folder configured; this just
-    /// surfaces that requirement immediately instead of only at the first
-    /// failed export.
-    private func promptForVaultFolderIfNeeded() {
-        guard SettingsStore.shared.vaultFolder == nil else { return }
+    /// First-run setup wizard — guides new users through choosing a notes
+    /// folder/format, adding API keys, and granting audio permissions.
+    private func presentOnboardingIfNeeded() {
+        guard SettingsStore.shared.shouldShowOnboarding else { return }
         DispatchQueue.main.async { [weak self] in
-            let alert = NSAlert()
-            alert.messageText = "Choose an Obsidian Vault Folder"
-            alert.informativeText = "QuietNotes exports meeting notes as Markdown files into a folder you choose. Set one in Settings before your first recording."
-            alert.addButton(withTitle: "Open Settings")
-            alert.addButton(withTitle: "Later")
-            if alert.runModal() == .alertFirstButtonReturn {
-                self?.openSettings()
-            }
+            self?.onboardingController.show()
         }
     }
 
@@ -158,6 +158,12 @@ final class MenuBarController: NSObject {
 
     private func rebuildMenu() {
         let menu = NSMenu()
+
+        if SettingsStore.shared.vaultFolder == nil {
+            let setupItem = NSMenuItem(title: "Finish Setup…", action: #selector(openOnboarding), keyEquivalent: "")
+            menu.addItem(setupItem)
+            menu.addItem(.separator())
+        }
 
         let toggleTitle = activeSession != nil ? "Stop Recording" : "Start Recording"
         let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(toggleRecording), keyEquivalent: "")
@@ -191,16 +197,17 @@ final class MenuBarController: NSObject {
             menu.addItem(header)
             for session in recentSessions.reversed() {
                 let item = NSMenuItem(title: title(for: session), action: nil, keyEquivalent: "")
-                // A failed session's audio (and transcript, if it got that
-                // far) is preserved on disk — spec: transcription/
-                // meeting-summarization "Provider failure handling". Make
-                // the row itself the retry action instead of a dead label,
-                // using `retryFromTranscript` so a transcript that already
-                // succeeded isn't re-uploaded.
-                if case .failed = session.stage {
+                switch session.stage {
+                case .exported(let noteURL):
+                    item.action = #selector(openExportedNote(_:))
+                    item.representedObject = noteURL
+                case .failed:
+                    // A failed session's audio (and transcript, if it got that
+                    // far) is preserved on disk — make the row itself the retry
+                    // action so a transcript that already succeeded isn't re-uploaded.
                     item.action = #selector(retryFailedSession(_:))
                     item.representedObject = session
-                } else {
+                default:
                     item.isEnabled = false
                 }
                 menu.addItem(item)
@@ -208,6 +215,10 @@ final class MenuBarController: NSObject {
         }
 
         menu.addItem(.separator())
+        let openFolderItem = NSMenuItem(title: "Open Notes Folder", action: #selector(openNotesFolder), keyEquivalent: "")
+        openFolderItem.isEnabled = SettingsStore.shared.vaultFolder != nil
+        menu.addItem(openFolderItem)
+        menu.addItem(withTitle: "Setup Wizard…", action: #selector(openOnboarding), keyEquivalent: "")
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit QuietNotes", action: #selector(quit), keyEquivalent: "q")
@@ -225,7 +236,13 @@ final class MenuBarController: NSObject {
         case .transcribing: return "\(time) — Transcribing…"
         case .summarizing: return "\(time) — Summarizing…"
         case .exporting: return "\(time) — Exporting…"
-        case .exported: return "\(time) — Exported ✓"
+        case .exported:
+            if let noteTitle = session.notes?.title.trimmingCharacters(in: .whitespacesAndNewlines),
+               !noteTitle.isEmpty {
+                let truncated = noteTitle.count > 40 ? "\(noteTitle.prefix(39))…" : noteTitle
+                return "\(time) — \(truncated) ✓"
+            }
+            return "\(time) — Exported ✓"
         case .failed(let stage, _): return "\(time) — Failed (\(stage.rawValue)) — click to retry"
         }
     }
@@ -305,7 +322,7 @@ final class MenuBarController: NSObject {
     @objc private func openSettings() {
         if settingsWindow == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 460, height: 360),
+                contentRect: NSRect(x: 0, y: 0, width: 500, height: 560),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
@@ -318,6 +335,32 @@ final class MenuBarController: NSObject {
         }
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func openOnboarding() {
+        onboardingController.show()
+    }
+
+    @objc private func handleSettingsChanged() {
+        rebuildMenu()
+    }
+
+    @objc private func openNotesFolder() {
+        guard let folder = SettingsStore.shared.vaultFolder else { return }
+        NSWorkspace.shared.open(folder)
+    }
+
+    @objc private func openExportedNote(_ sender: NSMenuItem) {
+        guard let noteURL = sender.representedObject as? URL else { return }
+        guard FileManager.default.fileExists(atPath: noteURL.path) else {
+            let alert = NSAlert()
+            alert.messageText = "Note file not found"
+            alert.informativeText = "Could not find \(noteURL.lastPathComponent). It may have been moved or deleted."
+            alert.alertStyle = .informational
+            alert.runModal()
+            return
+        }
+        NSWorkspace.shared.open(noteURL)
     }
 
     @objc private func quit() {

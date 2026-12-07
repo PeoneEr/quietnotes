@@ -7,7 +7,7 @@ enum ExportError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noVaultFolderConfigured:
-            return "No vault folder configured. Set one in Settings before exporting notes."
+            return "No notes folder configured. Choose a folder in Setup Wizard or Settings before exporting notes."
         case .writeFailed(let underlying):
             return "Could not write note file: \(underlying.localizedDescription)"
         }
@@ -38,22 +38,29 @@ struct ObsidianExporter {
             throw ExportError.writeFailed(underlying: ProviderError.malformedResponse("no notes to export"))
         }
 
-        // One subfolder per day (spec: obsidian-export "Date folders and
-        // time-based filenames"), so the vault reads as a day-by-day list.
-        let dayFolder = vaultFolder.appendingPathComponent(dayFolderName(for: session), isDirectory: true)
+        let layout = settings.notesFolderLayout
+        let targetFolder: URL = switch layout {
+        case .dailyFolders:
+            vaultFolder.appendingPathComponent(dayFolderName(for: session), isDirectory: true)
+        case .flat:
+            vaultFolder
+        }
+
         do {
-            try fileManager.createDirectory(at: dayFolder, withIntermediateDirectories: true)
+            try fileManager.createDirectory(at: targetFolder, withIntermediateDirectories: true)
         } catch {
             throw ExportError.writeFailed(underlying: error)
         }
 
-        // `filename(for:existingNames:)` only avoids collisions among the
-        // names it's given — without actually listing the day folder
+        // `filename(for:existingNames:layout:)` only avoids collisions among the
+        // names it's given — without actually listing the target folder
         // here, `existingNames` was always the empty default, so two
         // sessions ending in the same minute silently overwrote each
         // other's notes despite the numeric-suffix logic existing.
-        let existingNames = Set((try? fileManager.contentsOfDirectory(atPath: dayFolder.path)) ?? [])
-        let fileURL = dayFolder.appendingPathComponent(filename(for: session, existingNames: existingNames))
+        let existingNames = Set((try? fileManager.contentsOfDirectory(atPath: targetFolder.path)) ?? [])
+        let fileURL = targetFolder.appendingPathComponent(
+            filename(for: session, existingNames: existingNames, layout: layout)
+        )
         let markdown = renderMarkdown(session: session, notes: notes)
 
         do {
@@ -72,21 +79,24 @@ struct ObsidianExporter {
         return formatter.string(from: session.startedAt)
     }
 
-    /// `HHmm-<slug>.md` — the date lives in the day folder, so the name
-    /// carries only the time. Minute-resolution is enough to avoid
-    /// collisions for realistic same-day meeting counts; if two
-    /// sessions somehow start in the same minute a numeric suffix is added.
-    /// `<slug>` is derived from the LLM-generated meeting title (spec:
-    /// obsidian-export "Content-based filenames") so files read by their
-    /// topic instead of a bare "meeting-notes" — falls back to that when
-    /// no title is available (session not yet summarized, or an older
-    /// session persisted before this field existed).
-    func filename(for session: RecordingSession, existingNames: Set<String> = []) -> String {
+    /// Filename for the exported note, avoiding same-minute collisions with
+    /// a numeric suffix.
+    func filename(
+        for session: RecordingSession,
+        existingNames: Set<String> = [],
+        layout: NotesFolderLayout = .dailyFolders
+    ) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "HHmm"
         formatter.timeZone = .current
         let stamp = formatter.string(from: session.startedAt)
-        let base = "\(stamp)-\(slug(from: session.notes?.title))"
+        let noteSlug = slug(from: session.notes?.title)
+        let base: String = switch layout {
+        case .dailyFolders:
+            "\(stamp)-\(noteSlug)"
+        case .flat:
+            "\(dayFolderName(for: session))-\(stamp)-\(noteSlug)"
+        }
 
         var candidate = "\(base).md"
         var suffix = 2
@@ -120,80 +130,67 @@ struct ObsidianExporter {
         isoFormatter.timeZone = .current
         let dateOnly = DateFormatter()
         dateOnly.dateFormat = "yyyy-MM-dd"
+        dateOnly.timeZone = .current
+        let timeOnly = DateFormatter()
+        timeOnly.dateFormat = "HH:mm"
+        timeOnly.timeZone = .current
 
+        let dateString = dateOnly.string(from: session.startedAt)
         let displayTitle = notes.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Встреча \(dateOnly.string(from: session.startedAt))"
+            ? "Встреча \(dateString)"
             : notes.title
 
-        var frontmatter = "---\n"
-        frontmatter += "date: \(dateOnly.string(from: session.startedAt))\n"
-        frontmatter += "title: \(displayTitle)\n"
-        frontmatter += "started_at: \(isoFormatter.string(from: session.startedAt))\n"
-        frontmatter += "ended_at: \(isoFormatter.string(from: session.endedAt ?? session.startedAt))\n"
-        frontmatter += "duration_minutes: \(session.durationMinutes)\n"
-        frontmatter += "---\n"
+        let actionBlock = notes.actionItems.isEmpty
+            ? "- (нет)"
+            : notes.actionItems.map { "- [ ] \($0)" }.joined(separator: "\n")
 
-        // Headings and placeholders are Russian to match the summarization
-        // prompt's output language (see OpenAISummarizationClient) — this
-        // app is built for the author's own Russian-language work meetings.
-        // Deliberately no blank lines anywhere (heading-to-content,
-        // section-to-section) — a dense, source-compact note rather than
-        // conventional Markdown spacing; this is a personal-preference
-        // formatting choice, not a CommonMark requirement.
-        // Section order follows the n8n "default" meeting-summary layout
-        // (spec: obsidian-export "Section order in exported note").
-        var body = "## Контекст и цель\n\(notes.summary)\n"
-        body += "## Ключевые итоги\n"
-        body += renderTopics(notes.topics)
-        body += "## Решения\n"
-        body += renderBullets(notes.decisions)
-        body += "## Действия\n"
-        if notes.actionItems.isEmpty {
-            body += "- (нет)\n"
-        } else {
-            body += notes.actionItems.map { "- [ ] \($0)" }.joined(separator: "\n") + "\n"
+        let sections: [(heading: String, content: String)] = [
+            ("## Контекст и цель", notes.summary),
+            ("## Ключевые итоги", renderTopics(notes.topics, blankLineBetween: settings.notesMarkdownStyle == .plainMarkdown)),
+            ("## Решения", renderBullets(notes.decisions)),
+            ("## Действия", actionBlock),
+            ("## Риски / блокеры", renderBullets(notes.risks)),
+            ("## Открытые вопросы", renderBullets(notes.openQuestions)),
+            ("## Что было хорошо", renderBullets(notes.positives)),
+            ("## Что можно улучшить", renderBullets(notes.improvements))
+        ]
+
+        switch settings.notesMarkdownStyle {
+        case .obsidianFrontmatter:
+            var frontmatter = "---\n"
+            frontmatter += "date: \(dateString)\n"
+            frontmatter += "title: \(displayTitle)\n"
+            frontmatter += "started_at: \(isoFormatter.string(from: session.startedAt))\n"
+            frontmatter += "ended_at: \(isoFormatter.string(from: session.endedAt ?? session.startedAt))\n"
+            frontmatter += "duration_minutes: \(session.durationMinutes)\n"
+            frontmatter += "---\n"
+
+            // Deliberately no blank lines anywhere in Obsidian compact mode.
+            let body = sections.map { "\($0.heading)\n\($0.content)" }.joined(separator: "\n") + "\n"
+            return frontmatter + body
+
+        case .plainMarkdown:
+            let header = "# \(displayTitle)\n\n_\(dateString), \(timeOnly.string(from: session.startedAt)) · \(session.durationMinutes) мин_\n\n"
+            let body = sections.map { "\($0.heading)\n\n\($0.content)" }.joined(separator: "\n\n") + "\n"
+            return header + body
         }
-        body += "## Риски / блокеры\n"
-        body += renderBullets(notes.risks)
-        body += "## Открытые вопросы\n"
-        body += renderBullets(notes.openQuestions)
-        body += "## Что было хорошо\n"
-        body += renderBullets(notes.positives)
-        body += "## Что можно улучшить\n"
-        body += renderBullets(notes.improvements)
-
-        return frontmatter + body
     }
 
-    /// Renders `positives`/`improvements` as a plain bullet list, or the
-    /// same "(нет)" placeholder used for empty `actionItems` — these are
-    /// meta-feedback about how the meeting itself went (spec:
-    /// meeting-summarization "Meeting retrospective feedback"), grounded
-    /// in what actually happened rather than always populated.
     private func renderBullets(_ items: [String]) -> String {
-        guard !items.isEmpty else { return "- (нет)\n" }
-        return items.map { "- \($0)" }.joined(separator: "\n") + "\n"
+        guard !items.isEmpty else { return "- (нет)" }
+        return items.map { "- \($0)" }.joined(separator: "\n")
     }
 
-    /// Renders key points grouped by topic (spec: meeting-summarization
-    /// "Topic grouping") — one `### <name>` sub-heading plus its bullets
-    /// per named topic, or just the bullets when a topic has no name (the
-    /// legacy-decode fallback in `MeetingNotes`). Topics with no points at
-    /// all are dropped rather than left as a bare, content-free heading —
-    /// this can happen if the model names a topic but doesn't attach any
-    /// points to it. Mirrors the empty-state handling already used for
-    /// `actionItems` below. Always ends with a trailing newline so the
-    /// caller can append the next section heading directly, with no blank
-    /// line in between (see `renderMarkdown`'s no-blank-lines convention).
-    private func renderTopics(_ topics: [MeetingTopic]) -> String {
+    private func renderTopics(_ topics: [MeetingTopic], blankLineBetween: Bool) -> String {
         let renderable = topics.filter { !$0.points.isEmpty }
-        guard !renderable.isEmpty else { return "(нет)\n" }
+        guard !renderable.isEmpty else { return "(нет)" }
+        let separator = blankLineBetween ? "\n\n" : "\n"
         return renderable.map { topic in
             let bullets = topic.points.map { "- \($0)" }.joined(separator: "\n")
             guard let name = topic.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
                 return bullets
             }
             return "### \(name)\n\(bullets)"
-        }.joined(separator: "\n") + "\n"
+        }.joined(separator: separator)
     }
 }

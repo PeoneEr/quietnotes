@@ -19,14 +19,33 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Obsidian Vault") {
-                LabeledContent("Vault Folder") {
+            Section("Notes Storage") {
+                LabeledContent("Folder") {
                     HStack {
                         Text(viewModel.vaultFolderDisplayPath)
                             .foregroundStyle(viewModel.vaultFolder == nil ? .secondary : .primary)
-                        Button("Choose Folder…") { viewModel.chooseVaultFolder() }
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Button("Choose…") { viewModel.chooseVaultFolder() }
+                        Button("Open") { viewModel.openNotesFolder() }
+                            .disabled(viewModel.vaultFolder == nil)
                     }
                 }
+                Picker("Organization", selection: $viewModel.notesFolderLayout) {
+                    ForEach(NotesFolderLayout.allCases, id: \.self) { layout in
+                        Text(layout.displayName).tag(layout)
+                    }
+                }
+                Picker("Markdown Format", selection: $viewModel.notesMarkdownStyle) {
+                    ForEach(NotesMarkdownStyle.allCases, id: \.self) { style in
+                        Text(style.displayName).tag(style)
+                    }
+                }
+                Text("Example: \(viewModel.exampleExportPath)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
 
             Section("OpenAI") {
@@ -89,9 +108,21 @@ struct SettingsView: View {
                         .foregroundStyle(.red)
                 }
             }
+
+            Section {
+                HStack {
+                    Text("Need to re-check folder, API keys, or macOS permissions?")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Run Setup Wizard…") {
+                        NotificationCenter.default.post(name: .quietNotesOpenOnboarding, object: nil)
+                    }
+                }
+            }
         }
-        .padding(20)
-        .frame(width: 460)
+        .formStyle(.grouped)
+        .frame(width: 500, height: 560)
         .onAppear { viewModel.load() }
     }
 
@@ -171,6 +202,20 @@ final class SettingsViewModel: ObservableObject {
     @Published var groqStatus: KeyValidationStatus = .unknown
     @Published var openAIStatus: KeyValidationStatus = .unknown
     @Published var vaultFolder: URL?
+    @Published var notesFolderLayout: NotesFolderLayout = .dailyFolders {
+        didSet {
+            guard !isLoading else { return }
+            settings.notesFolderLayout = notesFolderLayout
+            NotificationCenter.default.post(name: .quietNotesSettingsChanged, object: nil)
+        }
+    }
+    @Published var notesMarkdownStyle: NotesMarkdownStyle = .obsidianFrontmatter {
+        didSet {
+            guard !isLoading else { return }
+            settings.notesMarkdownStyle = notesMarkdownStyle
+            NotificationCenter.default.post(name: .quietNotesSettingsChanged, object: nil)
+        }
+    }
     @Published var openAIModel: String = SettingsStore.defaultOpenAIModel {
         didSet { guard !isLoading else { return }; settings.openAIModel = openAIModel }
     }
@@ -255,6 +300,7 @@ final class SettingsViewModel: ObservableObject {
     private let openAIClient = OpenAISummarizationClient()
     private var shortcutChangeObserver: NSObjectProtocol?
     private var notebookShortcutChangeObserver: NSObjectProtocol?
+    private var settingsChangeObserver: NSObjectProtocol?
 
     init() {
         // Picks up MenuBarController's rollback when a newly-recorded combo
@@ -288,6 +334,14 @@ final class SettingsViewModel: ObservableObject {
                 self.notebookShortcutErrorMessage = "That shortcut is already in use by another app or the system — reverted to the previous one."
             }
         }
+        settingsChangeObserver = NotificationCenter.default.addObserver(
+            forName: .quietNotesSettingsChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.isLoading else { return }
+                self.syncStorageFromStore()
+            }
+        }
     }
 
     deinit {
@@ -297,10 +351,29 @@ final class SettingsViewModel: ObservableObject {
         if let notebookShortcutChangeObserver {
             NotificationCenter.default.removeObserver(notebookShortcutChangeObserver)
         }
+        if let settingsChangeObserver {
+            NotificationCenter.default.removeObserver(settingsChangeObserver)
+        }
     }
 
     var vaultFolderDisplayPath: String {
-        vaultFolder?.path ?? "Not set — required before notes can be exported"
+        guard let path = vaultFolder?.path else {
+            return "Not set — required before notes can be exported"
+        }
+        return (path as NSString).abbreviatingWithTildeInPath
+    }
+
+    var exampleExportPath: String {
+        let full = SettingsStore.previewExportPath(folder: vaultFolder, layout: notesFolderLayout)
+        return (full as NSString).abbreviatingWithTildeInPath
+    }
+
+    private func syncStorageFromStore() {
+        isLoading = true
+        defer { isLoading = false }
+        vaultFolder = settings.vaultFolder
+        notesFolderLayout = settings.notesFolderLayout
+        notesMarkdownStyle = settings.notesMarkdownStyle
     }
 
     func load() {
@@ -317,6 +390,8 @@ final class SettingsViewModel: ObservableObject {
             reportKeychainFailure(error)
         }
         vaultFolder = settings.vaultFolder
+        notesFolderLayout = settings.notesFolderLayout
+        notesMarkdownStyle = settings.notesMarkdownStyle
         openAIModel = settings.openAIModel
         openAIBaseURL = settings.openAIBaseURLString
         hotKeyCombo = settings.hotKeyCombo
@@ -364,7 +439,7 @@ final class SettingsViewModel: ObservableObject {
     }
 
     private func reportKeychainFailure(_ error: Error) {
-        keychainErrorMessage = "Не удалось прочитать/сохранить ключ в Keychain (\(error)). Похоже, приложение было пересобрано — macOS может спросить разрешение на доступ к ранее сохранённому ключу; проверьте, не появился ли системный запрос, и разрешите доступ."
+        keychainErrorMessage = "Could not read/save API key in Keychain (\(error.localizedDescription)). If the app was rebuilt, macOS may ask permission to access the saved key — allow access in the system prompt."
     }
 
     func validate(_ provider: APIProvider) {
@@ -397,13 +472,20 @@ final class SettingsViewModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
+        panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = "Choose Vault Folder"
+        panel.prompt = "Choose Notes Folder"
 
         if panel.runModal() == .OK, let url = panel.url {
             vaultFolder = url
             settings.vaultFolder = url
+            NotificationCenter.default.post(name: .quietNotesSettingsChanged, object: nil)
         }
+    }
+
+    func openNotesFolder() {
+        guard let vaultFolder else { return }
+        NSWorkspace.shared.open(vaultFolder)
     }
 
     func resetShortcut() {

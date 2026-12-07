@@ -1,12 +1,32 @@
 import Foundation
 import CoreGraphics
 import AppKit
+import AVFoundation
 
 /// ScreenCaptureKit's system-audio capture is gated behind the same TCC
 /// permission as screen recording, even when no video is ever read —
 /// spec: audio-capture "OS permission handling" requires a clear in-app
 /// explanation rather than a bare OS dialog with no context.
 enum AudioPermissions {
+    static func isMicrophoneGranted() -> Bool {
+        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
+
+    static func microphoneAuthorizationStatus() -> AVAuthorizationStatus {
+        AVCaptureDevice.authorizationStatus(for: .audio)
+    }
+
+    static func requestMicrophoneAccess() async -> Bool {
+        await AVCaptureDevice.requestAccess(for: .audio)
+    }
+
+    static func openMicrophoneSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
     static func isScreenRecordingGranted() -> Bool {
         CGPreflightScreenCaptureAccess()
     }

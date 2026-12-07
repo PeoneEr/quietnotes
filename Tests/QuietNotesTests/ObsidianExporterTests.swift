@@ -283,4 +283,63 @@ final class ObsidianExporterTests: XCTestCase {
             XCTAssertTrue(error is ExportError)
         }
     }
+
+    func testFlatLayoutExportsDirectlyIntoRootFolderWithDatePrefixAndCollisionSuffix() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quietnotes-export-flat-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "quietnotes-export-flat-\(UUID().uuidString)")!)
+        settings.vaultFolder = tempDir
+        settings.notesFolderLayout = .flat
+        let exporter = ObsidianExporter(settings: settings)
+
+        let start = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 14, minute: 30))!
+        let first = RecordingSession(startedAt: start)
+        first.notes = MeetingNotes(summary: "s", topics: [], actionItems: [], title: "Team Sync")
+        let second = RecordingSession(startedAt: start)
+        second.notes = MeetingNotes(summary: "s", topics: [], actionItems: [], title: "Team Sync")
+
+        let firstURL = try exporter.export(session: first)
+        let secondURL = try exporter.export(session: second)
+
+        XCTAssertEqual(firstURL.deletingLastPathComponent().standardizedFileURL, tempDir.standardizedFileURL)
+        XCTAssertEqual(firstURL.lastPathComponent, "2026-12-07-1430-team-sync.md")
+        XCTAssertEqual(secondURL.lastPathComponent, "2026-12-07-1430-team-sync-2.md")
+    }
+
+    func testPlainMarkdownStyleUsesHeadingAndStandardBlankLinesWithoutFrontmatter() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quietnotes-export-plain-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "quietnotes-export-plain-\(UUID().uuidString)")!)
+        settings.vaultFolder = tempDir
+        settings.notesFolderLayout = .flat
+        settings.notesMarkdownStyle = .plainMarkdown
+        let exporter = ObsidianExporter(settings: settings)
+
+        let start = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 14, minute: 30))!
+        let session = RecordingSession(startedAt: start)
+        session.endedAt = start.addingTimeInterval(900)
+        session.notes = MeetingNotes(
+            summary: "Discussed release.",
+            topics: [
+                MeetingTopic(name: "Packaging", points: ["Signed DMG", "Notarized"]),
+                MeetingTopic(name: "Site", points: ["Deployed"])
+            ],
+            actionItems: ["Publish v0.2.0"],
+            title: "Release Sync"
+        )
+
+        let fileURL = try exporter.export(session: session)
+        let contents = try String(contentsOf: fileURL, encoding: .utf8)
+
+        XCTAssertTrue(contents.hasPrefix("# Release Sync\n\n"))
+        XCTAssertFalse(contents.hasPrefix("---\n"))
+        XCTAssertTrue(contents.contains("_2026-12-07, 14:30 · 15 мин_"))
+        XCTAssertTrue(contents.contains("## Контекст и цель\n\nDiscussed release."))
+        XCTAssertTrue(contents.contains("### Packaging\n- Signed DMG\n- Notarized\n\n### Site\n- Deployed"))
+        XCTAssertTrue(contents.contains("## Действия\n\n- [ ] Publish v0.2.0"))
+    }
 }

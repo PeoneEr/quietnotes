@@ -3,7 +3,8 @@
 A tiny, open-source, self-hosted alternative to Granola-style meeting note
 apps for macOS. Records microphone + system (call) audio locally, transcribes
 via Groq's Whisper API, summarizes via OpenAI, and exports Markdown notes
-straight into your Obsidian vault — no server, no account, no subscription.
+into any folder on your Mac (like `~/Documents/QuietNotes` or an Obsidian
+vault) — no server, no account, no subscription.
 
 ## Download
 
@@ -21,9 +22,10 @@ Release builds are signed with a Developer ID certificate and notarized by Apple
 - **Transcribes** the recording with Groq's `whisper-large-v3-turbo`.
 - **Summarizes** the transcript into a summary, key points, and action items
   with OpenAI's Chat Completions API.
-- **Exports** the result as a plain Markdown file (with YAML frontmatter)
-  into a folder you point it at — that's all an Obsidian vault is, so there's
-  no plugin or REST API dependency.
+- **Exports** the result as a plain Markdown file into any folder you choose —
+  either standard Markdown in a single folder (`YYYY-MM-DD-HHmm-slug.md`) or
+  daily subfolders with YAML frontmatter for Obsidian (`YYYY-MM-DD/HHmm-slug.md`),
+  with zero plugin or REST API dependency.
 
 ## What it deliberately doesn't do (v1)
 
@@ -46,22 +48,16 @@ Release builds are signed with a Developer ID certificate and notarized by Apple
 
 ## Setup
 
-1. Build and launch the app (see [Building](#building)).
-2. Click the menu bar icon → **Settings…**
-3. Paste your Groq and OpenAI API keys, and click **Test** next to each to
-   confirm they're valid.
-4. Choose the Obsidian vault folder (or any folder) notes should be exported
-   to.
-5. (Optional) Set a custom **Base URL** under "Summarization Model" if you
-   want summarization routed through an OpenAI-compatible gateway (e.g. a
-   work LLM proxy) instead of `api.openai.com` — same OpenAI API key field,
-   just pointed at a different host. Leave it empty to use OpenAI directly.
-   Only summarization is affected; transcription always goes to Groq.
-6. Click the menu bar icon → **Start Recording** before your meeting, **Stop
-   Recording** after. The transcript/summary/export pipeline runs in the
-   background — watch the menu for live status per session. If a step
-   fails, the recording (and transcript, if it got that far) is preserved —
-   click the failed entry in the menu to retry from where it left off.
+1. Launch QuietNotes (either from the signed `.dmg` or `./scripts/build-app.sh`).
+2. The first-run **Setup Wizard** guides you through:
+   - Choosing where and how to save notes (**Simple Folder** in `~/Documents/QuietNotes`
+     or **Obsidian Vault** with daily subfolders and YAML frontmatter).
+   - Adding your Groq and OpenAI API keys (with **Test** buttons and optional
+     custom **Base URL** for OpenAI-compatible gateways).
+   - Granting **Microphone** and **Screen Recording** (system audio) permissions.
+3. Click the menu bar icon → **Start Recording** (or press `⌘⇧R`) before your
+   meeting, **Stop Recording** after. Exported meetings appear right in the menu
+   bar — click one to open the Markdown note, or retry a failed step in one click.
 
 The very first recording will trigger a macOS Screen Recording permission
 prompt — this is required for system-audio capture even though no video is

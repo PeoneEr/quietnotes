@@ -1,18 +1,90 @@
 import Foundation
 
-/// Non-secret app settings (vault folder, model choice). Deliberately
-/// separate from KeychainStore — only credentials go through Keychain;
-/// everything else is plain UserDefaults, which is fine to inspect/back up.
+enum NotesFolderLayout: String, CaseIterable, Codable, Equatable {
+    case dailyFolders = "daily_folders"
+    case flat = "flat"
+
+    var displayName: String {
+        switch self {
+        case .dailyFolders: return "Daily folders (YYYY-MM-DD/…)"
+        case .flat: return "Single folder (YYYY-MM-DD-…)"
+        }
+    }
+
+    var exampleRelativePath: String {
+        switch self {
+        case .dailyFolders: return "2026-12-07/1430-team-sync.md"
+        case .flat: return "2026-12-07-1430-team-sync.md"
+        }
+    }
+}
+
+enum NotesMarkdownStyle: String, CaseIterable, Codable, Equatable {
+    case obsidianFrontmatter = "obsidian_frontmatter"
+    case plainMarkdown = "plain_markdown"
+
+    var displayName: String {
+        switch self {
+        case .obsidianFrontmatter: return "YAML Frontmatter (Obsidian)"
+        case .plainMarkdown: return "Standard Markdown (# Title)"
+        }
+    }
+
+    var shortDescription: String {
+        switch self {
+        case .obsidianFrontmatter: return "Includes --- YAML frontmatter --- and compact section spacing tailored for Obsidian vaults."
+        case .plainMarkdown: return "Starts with a # Title heading and readable spacing for any Markdown editor, Finder Quick Look, or folder."
+        }
+    }
+}
+
+enum NotesStoragePreset: String, CaseIterable, Equatable {
+    case plainFolder
+    case obsidianVault
+
+    func apply(to settings: SettingsStore, folder: URL, createDirectory: Bool = false) {
+        if createDirectory {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        settings.vaultFolder = folder
+        switch self {
+        case .plainFolder:
+            settings.notesFolderLayout = .flat
+            settings.notesMarkdownStyle = .plainMarkdown
+        case .obsidianVault:
+            settings.notesFolderLayout = .dailyFolders
+            settings.notesMarkdownStyle = .obsidianFrontmatter
+        }
+    }
+}
+
+extension Notification.Name {
+    static let quietNotesSettingsChanged = Notification.Name("ru.vbritvich.quietnotes.settingsChanged")
+    static let quietNotesOpenOnboarding = Notification.Name("ru.vbritvich.quietnotes.openOnboarding")
+}
+
+/// Non-secret app settings (notes folder, storage layout, model choice).
+/// Deliberately separate from KeychainStore — only credentials go through
+/// Keychain; everything else is plain UserDefaults, which is fine to
+/// inspect/back up.
 final class SettingsStore {
     static let shared = SettingsStore()
 
     private let defaults: UserDefaults
     private enum Keys {
         static let vaultFolder = "vaultFolderPath"
+        static let notesFolderLayout = "notesFolderLayout"
+        static let notesMarkdownStyle = "notesMarkdownStyle"
+        static let hasCompletedOnboarding = "hasCompletedOnboarding"
         static let openAIModel = "openAIModel"
         static let openAIBaseURL = "openAIBaseURLString"
         static let hotKeyCombo = "globalHotKeyComboData"
         static let notebookHotKeyCombo = "notebookHotKeyComboData"
+    }
+
+    static var defaultNotesFolder: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Documents/QuietNotes", isDirectory: true)
     }
 
     /// Cheapest generally-available chat model at time of writing — spec:
@@ -39,6 +111,48 @@ final class SettingsStore {
         set {
             defaults.set(newValue?.path, forKey: Keys.vaultFolder)
         }
+    }
+
+    var notesFolderLayout: NotesFolderLayout {
+        get {
+            guard let raw = defaults.string(forKey: Keys.notesFolderLayout),
+                  let layout = NotesFolderLayout(rawValue: raw) else {
+                return .dailyFolders
+            }
+            return layout
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.notesFolderLayout)
+        }
+    }
+
+    var notesMarkdownStyle: NotesMarkdownStyle {
+        get {
+            guard let raw = defaults.string(forKey: Keys.notesMarkdownStyle),
+                  let style = NotesMarkdownStyle(rawValue: raw) else {
+                return .obsidianFrontmatter
+            }
+            return style
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.notesMarkdownStyle)
+        }
+    }
+
+    var hasCompletedOnboarding: Bool {
+        get { defaults.bool(forKey: Keys.hasCompletedOnboarding) }
+        set { defaults.set(newValue, forKey: Keys.hasCompletedOnboarding) }
+    }
+
+    /// Existing users who already picked a folder before onboarding existed
+    /// should not be interrupted at launch.
+    var shouldShowOnboarding: Bool {
+        !hasCompletedOnboarding && vaultFolder == nil
+    }
+
+    static func previewExportPath(folder: URL?, layout: NotesFolderLayout) -> String {
+        let base = folder?.path ?? defaultNotesFolder.path
+        return "\(base)/\(layout.exampleRelativePath)"
     }
 
     var openAIModel: String {
